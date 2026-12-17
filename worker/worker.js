@@ -205,6 +205,12 @@ function serializeWork(row, includeContent = false) {
   return out;
 }
 
+function actorKeyFromRequest(request, session) {
+  if (session) return session.user.id;
+  const guestActor = String(request.headers.get("X-Actor-Id") || "guest-reader").slice(0, 64);
+  return `anon:${guestActor}`;
+}
+
 async function getSessionUser(request, env) {
   const token = parseSessionToken(request);
   if (!token) return null;
@@ -516,6 +522,8 @@ async function handleApi(request, env, url) {
 
   // Works list & create
   if (path === "/api/v1/works" && method === "GET") {
+    const session = await getSessionUser(request, env);
+    const actorKey = actorKeyFromRequest(request, session);
     const genre = url.searchParams.get("genre") || "";
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
     const author = (url.searchParams.get("author") || "").trim();
@@ -564,7 +572,24 @@ async function handleApi(request, env, url) {
     `;
 
     const res = await env.DB.prepare(sql).bind(...params).all();
-    return json({ works: (res.results || []).map((r) => serializeWork(r, false)) }, 200, request);
+    const likedRes = await env.DB.prepare(`SELECT work_id FROM applause WHERE actor_key = ?`).bind(actorKey).all();
+    const likedSet = new Set((likedRes.results || []).map((r) => r.work_id));
+    let bookmarkSet = new Set();
+    if (session) {
+      const bmRes = await env.DB.prepare(`SELECT work_id FROM bookmarks WHERE user_id = ?`).bind(session.user.id).all();
+      bookmarkSet = new Set((bmRes.results || []).map((r) => r.work_id));
+    }
+    return json(
+      {
+        works: (res.results || []).map((r) => ({
+          ...serializeWork(r, false),
+          liked: likedSet.has(r.id),
+          bookmarked: bookmarkSet.has(r.id),
+        })),
+      },
+      200,
+      request
+    );
   }
 
   if (path === "/api/v1/works" && method === "POST") {
@@ -620,35 +645,37 @@ async function handleApi(request, env, url) {
 
     if (action === "applause" && method === "POST") {
       const session = await getSessionUser(request, env);
-      const guestActor = String(request.headers.get("X-Actor-Id") || "guest-reader").slice(0, 64);
-      const actorKey = session ? session.user.id : `anon:${guestActor}`;
-      const body = (await readJsonBody(request)) || {};
-      const delta = Math.max(1, Math.min(3, Number(body.delta || 1)));
+      const actorKey = actorKeyFromRequest(request, session);
       const now = new Date().toISOString();
 
       const existing = await env.DB.prepare(`SELECT count FROM applause WHERE work_id = ? AND actor_key = ? LIMIT 1`)
         .bind(work.id, actorKey)
         .first();
-      const prevCount = Number(existing?.count || 0);
-      const nextCount = Math.min(10, prevCount + delta);
-      const added = Math.max(0, nextCount - prevCount);
 
-      if (added > 0) {
+      let liked = false;
+      if (existing) {
+        await env.DB.prepare(`DELETE FROM applause WHERE work_id = ? AND actor_key = ?`)
+          .bind(work.id, actorKey)
+          .run();
+        await env.DB.prepare(`UPDATE works SET applause_count = MAX(0, applause_count - 1) WHERE id = ?`)
+          .bind(work.id)
+          .run();
+      } else {
         await env.DB.prepare(
-          `INSERT INTO applause (work_id, actor_key, count, updated_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT(work_id, actor_key) DO UPDATE SET count = excluded.count, updated_at = excluded.updated_at`
+          `INSERT INTO applause (work_id, actor_key, count, updated_at) VALUES (?, ?, 1, ?)
+           ON CONFLICT(work_id, actor_key) DO UPDATE SET count = 1, updated_at = excluded.updated_at`
         )
-          .bind(work.id, actorKey, nextCount, now)
+          .bind(work.id, actorKey, now)
           .run();
-
-        await env.DB.prepare(`UPDATE works SET applause_count = applause_count + ? WHERE id = ?`)
-          .bind(added, work.id)
+        await env.DB.prepare(`UPDATE works SET applause_count = applause_count + 1 WHERE id = ?`)
+          .bind(work.id)
           .run();
+        liked = true;
       }
 
       const fresh = await env.DB.prepare(`SELECT applause_count FROM works WHERE id = ? LIMIT 1`).bind(work.id).first();
       return json(
-        { applauseCount: Number(fresh?.applause_count || work.applause_count), actorClaps: nextCount },
+        { liked, applauseCount: Number(fresh?.applause_count ?? work.applause_count) },
         200,
         request
       );
@@ -755,6 +782,12 @@ async function handleApi(request, env, url) {
         createdAt: c.created_at,
       }));
 
+      const actorKey = actorKeyFromRequest(request, session);
+      const likeRow = await env.DB.prepare(`SELECT 1 FROM applause WHERE work_id = ? AND actor_key = ? LIMIT 1`)
+        .bind(row.id, actorKey)
+        .first();
+      const liked = Boolean(likeRow);
+
       let bookmarked = false;
       let followingAuthor = false;
       if (session) {
@@ -786,6 +819,7 @@ async function handleApi(request, env, url) {
             viewsCount: Number(row.views_count || 0) + (row.status === "published" ? 1 : 0),
             authorBio: row.author_bio,
             authorLocation: row.author_location,
+            liked,
             bookmarked,
             followingAuthor,
           },

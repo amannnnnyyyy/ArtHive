@@ -7,7 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import { GENRES, type AuthorSummary, type CollectionItem, type Work } from "../types";
 
 export function HomePage() {
-  const { user, openAuthModal } = useAuth();
+  const { user, loading: authLoading, openAuthModal } = useAuth();
   const [featuredWorks, setFeaturedWorks] = useState<Work[]>([]);
   const [works, setWorks] = useState<Work[]>([]);
   const [authors, setAuthors] = useState<AuthorSummary[]>([]);
@@ -17,18 +17,24 @@ export function HomePage() {
   const [loadingWorks, setLoadingWorks] = useState(true);
 
   useEffect(() => {
+    if (authLoading) return;
+    let cancelled = false;
     Promise.all([
       api.listWorks({ featured: true }),
       api.listAuthors(),
       api.listCollections(),
     ])
       .then(([feat, authRes, colRes]) => {
+        if (cancelled) return;
         setFeaturedWorks(feat.works.slice(0, 3));
         setAuthors(authRes.authors);
         setCollections(colRes.collections.slice(0, 3));
       })
       .catch(() => {});
-  }, [user?.id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, user?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +69,18 @@ export function HomePage() {
       openAuthModal("login");
       return;
     }
+    const prevFollowing = Boolean(author.following);
+    setAuthors((prev) =>
+      prev.map((a) =>
+        a.id === author.id
+          ? {
+              ...a,
+              following: !prevFollowing,
+              followersCount: Math.max(0, (a.followersCount || 0) + (prevFollowing ? -1 : 1)),
+            }
+          : a
+      )
+    );
     try {
       const res = await api.toggleFollow(author.id);
       setAuthors((prev) =>
@@ -73,7 +91,9 @@ export function HomePage() {
         )
       );
     } catch {
-      // ignore if user clicked own profile
+      setAuthors((prev) =>
+        prev.map((a) => (a.id === author.id ? { ...a, following: prevFollowing } : a))
+      );
     }
   }
 

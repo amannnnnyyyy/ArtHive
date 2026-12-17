@@ -160,10 +160,10 @@ export const api = {
       method: "DELETE",
     }),
 
-  applaudWork: (id: string, delta = 1) =>
-    apiFetch<{ applauseCount: number; actorClaps: number }>(`/api/v1/works/${encodeURIComponent(id)}/applause`, {
+  applaudWork: (id: string) =>
+    apiFetch<{ liked: boolean; applauseCount: number }>(`/api/v1/works/${encodeURIComponent(id)}/applause`, {
       method: "POST",
-      body: JSON.stringify({ delta }),
+      body: JSON.stringify({}),
     }),
 
   toggleBookmark: (id: string) =>

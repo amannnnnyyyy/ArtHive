@@ -50,6 +50,7 @@ export interface Work {
   applauseCount: number;
   viewsCount: number;
   commentsCount: number;
+  liked?: boolean;
   bookmarked?: boolean;
   followingAuthor?: boolean;
   createdAt: string;

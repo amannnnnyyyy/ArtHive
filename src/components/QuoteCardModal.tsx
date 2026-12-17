@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, X } from "lucide-react";
+import { Check, Copy, Download, MessageSquareQuote, X } from "lucide-react";
 import type { Work } from "../types";
 import { extractQuoteCandidates } from "../utils/literary";
 
@@ -52,14 +52,37 @@ function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
   return lines.slice(0, 6);
 }
 
+async function copyTextSafe(text: string) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
+}
+
 export function QuoteCardModal({
   open,
   onClose,
   work,
+  onQuoteInMargin,
+  onNotify,
 }: {
   open: boolean;
   onClose: () => void;
   work: Work;
+  onQuoteInMargin?: (quote: string) => void;
+  onNotify?: (msg: string) => void;
 }) {
   const candidates = extractQuoteCandidates(work.content || work.excerpt);
   const [quote, setQuote] = useState(candidates[0] || work.excerpt);
@@ -74,50 +97,64 @@ export function QuoteCardModal({
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    let active = true;
 
-    const palette = FINISHES[finish];
-    const W = 900;
-    const H = 600;
-    canvas.width = W;
-    canvas.height = H;
+    const drawCard = () => {
+      if (!active || !canvasRef.current) return;
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-    ctx.fillStyle = palette.bg;
-    ctx.fillRect(0, 0, W, H);
+      const palette = FINISHES[finish];
+      const W = 900;
+      const H = 600;
+      canvas.width = W;
+      canvas.height = H;
 
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(32, 32, W - 64, H - 64);
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(0, 0, W, H);
 
-    ctx.fillStyle = palette.accent;
-    ctx.font = "600 14px 'Plus Jakarta Sans', sans-serif";
-    ctx.fillText(`ARTHIVE SALON  ·  ${work.genre.toUpperCase()}`, 72, 92);
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(32, 32, W - 64, H - 64);
 
-    ctx.fillStyle = palette.fg;
-    ctx.font = "italic 36px 'Cormorant Garamond', Georgia, serif";
-    const lines = wrapCanvasText(ctx, `“${quote}”`, W - 144);
-    let y = 185;
-    for (const line of lines) {
-      ctx.fillText(line, 72, y);
-      y += 48;
+      ctx.fillStyle = palette.accent;
+      ctx.font = "600 14px 'Plus Jakarta Sans', sans-serif";
+      ctx.fillText(`ARTHIVE SALON  ·  ${work.genre.toUpperCase()}`, 72, 92);
+
+      ctx.fillStyle = palette.fg;
+      ctx.font = "italic 36px 'Cormorant Garamond', Georgia, serif";
+      const lines = wrapCanvasText(ctx, `“${quote}”`, W - 144);
+      let y = 185;
+      for (const line of lines) {
+        ctx.fillText(line, 72, y);
+        y += 48;
+      }
+
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(72, H - 125);
+      ctx.lineTo(W - 72, H - 125);
+      ctx.stroke();
+
+      ctx.fillStyle = palette.fg;
+      ctx.font = "500 22px 'Cormorant Garamond', Georgia, serif";
+      ctx.fillText(`${work.title} — ${work.authorName}`, 72, H - 82);
+
+      ctx.fillStyle = palette.muted;
+      ctx.font = "400 14px 'Plus Jakarta Sans', sans-serif";
+      ctx.fillText("arthive salon edition", W - 210, H - 82);
+    };
+
+    drawCard();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(drawCard).catch(() => {});
     }
 
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(72, H - 125);
-    ctx.lineTo(W - 72, H - 125);
-    ctx.stroke();
-
-    ctx.fillStyle = palette.fg;
-    ctx.font = "500 22px 'Cormorant Garamond', Georgia, serif";
-    ctx.fillText(`${work.title} — ${work.authorName}`, 72, H - 82);
-
-    ctx.fillStyle = palette.muted;
-    ctx.font = "400 14px 'Plus Jakarta Sans', sans-serif";
-    ctx.fillText("arthive salon edition", W - 210, H - 82);
+    return () => {
+      active = false;
+    };
   }, [open, quote, finish, work.title, work.authorName, work.genre]);
 
   if (!open) return null;
@@ -127,17 +164,26 @@ export function QuoteCardModal({
     const a = document.createElement("a");
     a.href = canvasRef.current.toDataURL("image/png");
     a.download = `${work.slug}-quote.png`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
+    onNotify?.("Quote card PNG downloaded");
   }
 
   async function handleCopy() {
-    await navigator.clipboard.writeText(`“${quote}” — ${work.authorName}, ${work.title}`);
+    await copyTextSafe(`“${quote}” — ${work.authorName}, ${work.title}`);
     setCopied(true);
+    onNotify?.("Quote copied to clipboard");
     setTimeout(() => setCopied(false), 1800);
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#231B15]/50 p-4 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#231B15]/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Painterly Quote Card"
+    >
       <div className="relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E7DFD3] bg-[#FAF7F2] p-6 shadow-2xl">
         <button
           type="button"
@@ -209,6 +255,19 @@ export function QuoteCardModal({
         </div>
 
         <div className="mt-4 flex flex-wrap justify-end gap-2.5">
+          {onQuoteInMargin && (
+            <button
+              type="button"
+              onClick={() => {
+                onQuoteInMargin(quote);
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#E7DFD3] bg-white px-4 py-2 text-xs font-medium text-[#231B15] hover:border-[#8B5A3C]"
+            >
+              <MessageSquareQuote className="h-3.5 w-3.5 text-[#8B5A3C]" />
+              Quote in Margin
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}

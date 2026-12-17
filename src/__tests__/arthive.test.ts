@@ -182,29 +182,60 @@ function createMockD1() {
       state.works = state.works.filter((x) => x.id !== args[0]);
       return { results: [] };
     }
+    if (q.startsWith("SELECT work_id FROM applause WHERE actor_key = ?")) {
+      return { results: state.applause.filter((x) => x.actor_key === args[0]).map((x) => ({ work_id: x.work_id })) };
+    }
+    if (q.startsWith("SELECT 1 FROM applause WHERE work_id = ? AND actor_key = ?")) {
+      const a = state.applause.find((x) => x.work_id === args[0] && x.actor_key === args[1]);
+      return { results: a ? [{ 1: 1 }] : [] };
+    }
     if (q.startsWith("SELECT count FROM applause WHERE work_id = ?")) {
       const a = state.applause.find((x) => x.work_id === args[0] && x.actor_key === args[1]);
       return { results: a ? [{ count: a.count }] : [] };
     }
+    if (q.startsWith("DELETE FROM applause WHERE work_id = ? AND actor_key = ?")) {
+      state.applause = state.applause.filter((x) => !(x.work_id === args[0] && x.actor_key === args[1]));
+      return { results: [] };
+    }
     if (q.startsWith("INSERT INTO applause")) {
-      const [work_id, actor_key, count, updated_at] = args as [string, string, number, string];
+      const [work_id, actor_key, updated_at] = args as [string, string, string];
       const existing = state.applause.find((x) => x.work_id === work_id && x.actor_key === actor_key);
       if (existing) {
-        existing.count = count;
+        existing.count = 1;
         existing.updated_at = updated_at;
       } else {
-        state.applause.push({ work_id, actor_key, count, updated_at });
+        state.applause.push({ work_id, actor_key, count: 1, updated_at });
       }
       return { results: [] };
     }
-    if (q.startsWith("UPDATE works SET applause_count = applause_count + ?")) {
-      const w = state.works.find((x) => x.id === args[1]);
-      if (w) w.applause_count += Number(args[0]);
+    if (q.startsWith("UPDATE works SET applause_count = applause_count + 1 WHERE id = ?")) {
+      const w = state.works.find((x) => x.id === args[0]);
+      if (w) w.applause_count += 1;
+      return { results: [] };
+    }
+    if (q.startsWith("UPDATE works SET applause_count = MAX(0, applause_count - 1) WHERE id = ?")) {
+      const w = state.works.find((x) => x.id === args[0]);
+      if (w) w.applause_count = Math.max(0, w.applause_count - 1);
       return { results: [] };
     }
     if (q.startsWith("SELECT applause_count FROM works WHERE id = ?")) {
       const w = state.works.find((x) => x.id === args[0]);
       return { results: w ? [{ applause_count: w.applause_count }] : [] };
+    }
+    if (q.startsWith("SELECT work_id FROM bookmarks WHERE user_id = ?")) {
+      return { results: state.bookmarks.filter((x) => x.user_id === args[0]).map((x) => ({ work_id: x.work_id })) };
+    }
+    if (q.startsWith("SELECT 1 FROM bookmarks WHERE user_id = ? AND work_id = ?")) {
+      const bm = state.bookmarks.find((x) => x.user_id === args[0] && x.work_id === args[1]);
+      return { results: bm ? [{ 1: 1 }] : [] };
+    }
+    if (q.startsWith("INSERT INTO bookmarks")) {
+      state.bookmarks.push({ user_id: String(args[0]), work_id: String(args[1]), created_at: String(args[2]) });
+      return { results: [] };
+    }
+    if (q.startsWith("DELETE FROM bookmarks")) {
+      state.bookmarks = state.bookmarks.filter((x) => !(x.user_id === args[0] && x.work_id === args[1]));
+      return { results: [] };
     }
     if (q.startsWith("SELECT 1 FROM follows WHERE follower_id = ? AND author_id = ?")) {
       const f = state.follows.find((x) => x.follower_id === args[0] && x.author_id === args[1]);
@@ -224,6 +255,14 @@ function createMockD1() {
     if (q.startsWith("INSERT INTO comments")) {
       const [id, work_id, user_id, quote_excerpt, body, created_at] = args as string[];
       state.comments.push({ id, work_id, user_id, quote_excerpt, body, created_at });
+      return { results: [] };
+    }
+    if (q.startsWith("SELECT * FROM comments WHERE id = ?")) {
+      const c = state.comments.find((x) => x.id === args[0]);
+      return { results: c ? [c] : [] };
+    }
+    if (q.startsWith("DELETE FROM comments WHERE id = ?")) {
+      state.comments = state.comments.filter((x) => x.id !== args[0]);
       return { results: [] };
     }
     return { results: [] };
@@ -342,39 +381,90 @@ describe("ArtHive worker API", () => {
     );
     expect(unauthPatch.status).toBe(401);
 
-    // Applause capping at 10
-    for (let i = 0; i < 5; i += 1) {
-      await worker.fetch(
-        new Request(`https://arthive.test/api/v1/works/${created.work.id}/applause`, {
-          method: "POST",
-          headers: { "X-Actor-Id": "reader-123", "Content-Type": "application/json" },
-          body: JSON.stringify({ delta: 3 }),
-        }),
-        env
-      );
-    }
-    const lastClap = await worker.fetch(
+    // Like toggle ON -> GET liked: true -> Like toggle OFF
+    const likeOnRes = await worker.fetch(
       new Request(`https://arthive.test/api/v1/works/${created.work.id}/applause`, {
         method: "POST",
         headers: { "X-Actor-Id": "reader-123", "Content-Type": "application/json" },
-        body: JSON.stringify({ delta: 3 }),
+        body: JSON.stringify({}),
       }),
       env
     );
-    const clapJson = await lastClap.json();
-    expect(clapJson.actorClaps).toBe(10);
-    expect(clapJson.applauseCount).toBe(10);
+    expect(await likeOnRes.json()).toEqual({ liked: true, applauseCount: 1 });
 
-    // Follow Mateo
-    const followRes = await worker.fetch(
+    const getLiked = await worker.fetch(
+      new Request(`https://arthive.test/api/v1/works/${created.work.slug}`, {
+        headers: { "X-Actor-Id": "reader-123" },
+      }),
+      env
+    );
+    expect((await getLiked.json()).work.liked).toBe(true);
+
+    const likeOffRes = await worker.fetch(
+      new Request(`https://arthive.test/api/v1/works/${created.work.id}/applause`, {
+        method: "POST",
+        headers: { "X-Actor-Id": "reader-123", "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      env
+    );
+    expect(await likeOffRes.json()).toEqual({ liked: false, applauseCount: 0 });
+
+    // Bookmark toggle ON -> OFF
+    const bmOn = await worker.fetch(
+      new Request(`https://arthive.test/api/v1/works/${created.work.id}/bookmark`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(await bmOn.json()).toEqual({ bookmarked: true });
+    const bmOff = await worker.fetch(
+      new Request(`https://arthive.test/api/v1/works/${created.work.id}/bookmark`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(await bmOff.json()).toEqual({ bookmarked: false });
+
+    // Comment post + delete
+    const cmtRes = await worker.fetch(
+      new Request(`https://arthive.test/api/v1/works/${created.work.id}/comments`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "Quiet cadence here.", quoteExcerpt: "Rain settles along the pier" }),
+      }),
+      env
+    );
+    expect(cmtRes.status).toBe(201);
+    const cmtId = (await cmtRes.json()).comment.id;
+    const cmtDelRes = await worker.fetch(
+      new Request(`https://arthive.test/api/v1/comments/${cmtId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(cmtDelRes.status).toBe(200);
+
+    // Follow toggle ON -> OFF
+    const followOn = await worker.fetch(
       new Request("https://arthive.test/api/v1/authors/usr-mateo/follow", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       }),
       env
     );
-    const followJson = await followRes.json();
-    expect(followJson).toEqual({ following: true, followersCount: 1 });
+    expect(await followOn.json()).toEqual({ following: true, followersCount: 1 });
+    const followOff = await worker.fetch(
+      new Request("https://arthive.test/api/v1/authors/usr-mateo/follow", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(await followOff.json()).toEqual({ following: false, followersCount: 0 });
 
     // Editorial Muse via env.AI
     const museRes = await worker.fetch(

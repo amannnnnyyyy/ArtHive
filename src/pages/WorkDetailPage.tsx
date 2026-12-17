@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   Heart,
   Pause,
   Quote,
+  Sparkles,
   Trash2,
   Volume2,
 } from "lucide-react";
@@ -30,8 +31,9 @@ const THEME_STYLES: Record<ReaderTheme, string> = {
 
 export function WorkDetailPage() {
   const { slug } = useParams<{ slug: string }>();
-  const { user, openAuthModal } = useAuth();
+  const { user, loading: authLoading, openAuthModal, demoLogin } = useAuth();
   const navigate = useNavigate();
+  const marginSectionRef = useRef<HTMLElement | null>(null);
 
   const [work, setWork] = useState<Work | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -48,28 +50,51 @@ export function WorkDetailPage() {
   const [commentBody, setCommentBody] = useState("");
   const [selectedExcerpt, setSelectedExcerpt] = useState("");
   const [postingComment, setPostingComment] = useState(false);
+  const [commentError, setCommentError] = useState("");
+  const [toast, setToast] = useState("");
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 2400);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
-    if (!slug) return;
+  }, [slug]);
+
+  useEffect(() => {
+    if (!slug || authLoading) return;
+    let cancelled = false;
     setLoading(true);
     setError("");
     api
       .getWork(slug)
       .then((res) => {
+        if (cancelled) return;
         setWork(res.work);
         setComments(res.comments);
         setRelated(res.relatedWorks);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Work not found"))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Work not found");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
     return () => {
+      cancelled = true;
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
     };
-  }, [slug, user?.id]);
+  }, [slug, authLoading, user?.id]);
 
   function toggleAudioReading() {
     if (typeof window === "undefined" || !("speechSynthesis" in window) || !work) return;
@@ -87,41 +112,77 @@ export function WorkDetailPage() {
     window.speechSynthesis.speak(utter);
   }
 
-  async function handleApplaud() {
+  async function handleLikeToggle() {
     if (!work) return;
+    const prevLiked = Boolean(work.liked);
+    const prevCount = work.applauseCount;
+    const nextLiked = !prevLiked;
+    const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+    setWork((prev) => (prev ? { ...prev, liked: nextLiked, applauseCount: nextCount } : prev));
     try {
-      const res = await api.applaudWork(work.id, 1);
-      setWork((prev) => (prev ? { ...prev, applauseCount: res.applauseCount } : prev));
-    } catch {
-      // ignore
+      const res = await api.applaudWork(work.id);
+      setWork((prev) =>
+        prev ? { ...prev, liked: res.liked, applauseCount: res.applauseCount } : prev
+      );
+      showToast(res.liked ? "Liked this piece" : "Removed like");
+    } catch (err) {
+      setWork((prev) => (prev ? { ...prev, liked: prevLiked, applauseCount: prevCount } : prev));
+      showToast(err instanceof Error ? err.message : "Could not update like");
     }
   }
 
   async function handleBookmark() {
     if (!work) return;
     if (!user) {
+      showToast("Sign in to save works to your Shelf");
       openAuthModal("login");
       return;
     }
+    const prevBookmarked = Boolean(work.bookmarked);
+    setWork((prev) => (prev ? { ...prev, bookmarked: !prevBookmarked } : prev));
     try {
       const res = await api.toggleBookmark(work.id);
       setWork((prev) => (prev ? { ...prev, bookmarked: res.bookmarked } : prev));
-    } catch {
-      // ignore
+      showToast(res.bookmarked ? "Saved to your Shelf" : "Removed from Shelf");
+    } catch (err) {
+      setWork((prev) => (prev ? { ...prev, bookmarked: prevBookmarked } : prev));
+      showToast(err instanceof Error ? err.message : "Could not update bookmark");
     }
   }
 
   async function handleFollow() {
     if (!work) return;
     if (!user) {
+      showToast("Sign in to follow authors");
       openAuthModal("login");
       return;
     }
+    const prevFollowing = Boolean(work.followingAuthor);
+    setWork((prev) => (prev ? { ...prev, followingAuthor: !prevFollowing } : prev));
     try {
       const res = await api.toggleFollow(work.authorId);
       setWork((prev) => (prev ? { ...prev, followingAuthor: res.following } : prev));
-    } catch {
-      // ignore
+      showToast(res.following ? `Following ${work.authorName}` : `Unfollowed ${work.authorName}`);
+    } catch (err) {
+      setWork((prev) => (prev ? { ...prev, followingAuthor: prevFollowing } : prev));
+      showToast(err instanceof Error ? err.message : "Could not update follow");
+    }
+  }
+
+  async function submitReflection(bodyText: string) {
+    if (!work) return;
+    setPostingComment(true);
+    setCommentError("");
+    try {
+      const res = await api.addComment(work.id, bodyText, selectedExcerpt);
+      setComments((prev) => [res.comment, ...prev]);
+      setCommentBody("");
+      setSelectedExcerpt("");
+      showToast("Reflection posted to margin");
+    } catch (err) {
+      setCommentError(err instanceof Error ? err.message : "Could not post reflection");
+    } finally {
+      setPostingComment(false);
     }
   }
 
@@ -129,27 +190,52 @@ export function WorkDetailPage() {
     e.preventDefault();
     if (!work) return;
     if (!user) {
+      showToast("Sign in to post your reflection");
       openAuthModal("login");
       return;
     }
-    if (!commentBody.trim()) return;
+    const clean = commentBody.trim();
+    if (clean.length < 3) {
+      setCommentError("Please write at least 3 characters.");
+      return;
+    }
+    await submitReflection(clean);
+  }
+
+  async function handleDemoAndComment() {
+    if (!work) return;
+    setCommentError("");
     setPostingComment(true);
     try {
-      const res = await api.addComment(work.id, commentBody.trim(), selectedExcerpt);
-      setComments((prev) => [res.comment, ...prev]);
-      setCommentBody("");
-      setSelectedExcerpt("");
+      await demoLogin();
+      const clean = commentBody.trim();
+      if (clean.length >= 3) {
+        const res = await api.addComment(work.id, clean, selectedExcerpt);
+        setComments((prev) => [res.comment, ...prev]);
+        setCommentBody("");
+        setSelectedExcerpt("");
+        showToast("Signed in as Clara Vance & posted reflection");
+      } else {
+        showToast("Signed in as Clara Vance");
+      }
+    } catch (err) {
+      setCommentError(err instanceof Error ? err.message : "Demo sign-in failed");
     } finally {
       setPostingComment(false);
     }
   }
 
   async function handleDeleteComment(id: string) {
-    await api.deleteComment(id);
-    setComments((prev) => prev.filter((c) => c.id !== id));
+    try {
+      await api.deleteComment(id);
+      setComments((prev) => prev.filter((c) => c.id !== id));
+      showToast("Reflection removed");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not remove reflection");
+    }
   }
 
-  if (loading) {
+  if (loading && !work) {
     return (
       <div className="mx-auto max-w-3xl px-5 py-20">
         <div className="h-8 w-40 animate-pulse rounded bg-[#E7DFD3]" />
@@ -228,6 +314,7 @@ export function WorkDetailPage() {
             {!isOwner && (
               <button
                 type="button"
+                aria-pressed={Boolean(work.followingAuthor)}
                 onClick={handleFollow}
                 className={`rounded-full px-3.5 py-1 text-xs font-medium transition ${
                   work.followingAuthor
@@ -315,6 +402,7 @@ export function WorkDetailPage() {
 
             <button
               type="button"
+              aria-pressed={Boolean(work.bookmarked)}
               onClick={handleBookmark}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-medium transition ${
                 work.bookmarked
@@ -328,11 +416,20 @@ export function WorkDetailPage() {
 
             <button
               type="button"
-              onClick={handleApplaud}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#8B5A3C] px-3.5 py-1.5 font-medium text-[#FAF7F2] transition hover:bg-[#70452C]"
+              aria-pressed={Boolean(work.liked)}
+              aria-label={work.liked ? `Unlike (${work.applauseCount})` : `Like (${work.applauseCount})`}
+              onClick={handleLikeToggle}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 font-medium transition ${
+                work.liked
+                  ? "border-[#8B5A3C] bg-[#8B5A3C] text-[#FAF7F2] hover:bg-[#70452C]"
+                  : `${hairline} hover:border-[#8B5A3C]`
+              }`}
             >
-              <Heart className="h-3.5 w-3.5" />
-              {work.applauseCount}
+              <Heart
+                className={`h-3.5 w-3.5 ${work.liked ? "text-[#FAF7F2]" : "text-[#8B5A3C]"}`}
+                fill={work.liked ? "currentColor" : "none"}
+              />
+              <span>{work.applauseCount}</span>
             </button>
           </div>
         </div>
@@ -363,7 +460,7 @@ export function WorkDetailPage() {
         </article>
 
         {/* Marginalia / Reflections */}
-        <section className={`mx-auto mt-16 max-w-[65ch] border-t ${hairline} pt-10`}>
+        <section ref={marginSectionRef} className={`mx-auto mt-16 max-w-[65ch] border-t ${hairline} pt-10`}>
           <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-[#8B5A3C]">
             Marginalia
           </p>
@@ -390,6 +487,9 @@ export function WorkDetailPage() {
                       “{qLine.slice(0, 72)}…”
                     </option>
                   ))}
+                  {selectedExcerpt && !quoteChoices.includes(selectedExcerpt) && (
+                    <option value={selectedExcerpt}>“{selectedExcerpt.slice(0, 72)}…”</option>
+                  )}
                 </select>
               </div>
             )}
@@ -397,17 +497,22 @@ export function WorkDetailPage() {
               rows={3}
               value={commentBody}
               onChange={(e) => setCommentBody(e.target.value)}
-              placeholder={
-                user
-                  ? "Share a note in the margin…"
-                  : "Sign in (or click to open sign-in) to leave a thoughtful reflection…"
-              }
-              onFocus={() => {
-                if (!user) openAuthModal("login");
-              }}
+              placeholder="Write a note or reflection in the margin…"
               className={`w-full resize-none rounded-xl border ${hairline} bg-transparent px-3.5 py-2.5 text-sm focus:border-[#8B5A3C] focus:outline-none`}
             />
-            <div className="mt-3 flex items-center justify-end">
+            {commentError && <p className="mt-2 text-xs text-red-600">{commentError}</p>}
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+              {!user && (
+                <button
+                  type="button"
+                  disabled={postingComment}
+                  onClick={handleDemoAndComment}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#8B5A3C]/40 bg-[#F1E5DA] px-4 py-2 text-xs font-medium text-[#70452C] hover:bg-[#8B5A3C] hover:text-[#FAF7F2]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  1-Click Demo Author &amp; Post
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={postingComment || (Boolean(user) && commentBody.trim().length < 3)}
@@ -474,7 +579,27 @@ export function WorkDetailPage() {
         )}
       </div>
 
-      <QuoteCardModal open={quoteModalOpen} onClose={() => setQuoteModalOpen(false)} work={work} />
+      <QuoteCardModal
+        open={quoteModalOpen}
+        onClose={() => setQuoteModalOpen(false)}
+        work={work}
+        onQuoteInMargin={(quote) => {
+          setSelectedExcerpt(quote);
+          showToast("Passage attached to your margin note");
+          marginSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+        }}
+        onNotify={showToast}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#E7DFD3] bg-[#231B15] px-5 py-2.5 text-xs font-medium text-[#FAF7F2] shadow-xl"
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

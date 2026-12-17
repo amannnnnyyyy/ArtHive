@@ -7,31 +7,58 @@ import { useAuth } from "../context/AuthContext";
 import type { AuthorSummary, Work } from "../types";
 
 export function AuthorsPage() {
-  const { user, openAuthModal } = useAuth();
+  const { user, loading: authLoading, openAuthModal } = useAuth();
   const [authors, setAuthors] = useState<AuthorSummary[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (authLoading) return;
+    let cancelled = false;
     api
       .listAuthors()
-      .then((res) => setAuthors(res.authors))
+      .then((res) => {
+        if (!cancelled) setAuthors(res.authors);
+      })
       .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [user?.id]);
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, user?.id]);
 
   async function toggleFollow(author: AuthorSummary) {
     if (!user) {
       openAuthModal("login");
       return;
     }
-    const res = await api.toggleFollow(author.id);
+    const prevFollowing = Boolean(author.following);
     setAuthors((prev) =>
       prev.map((a) =>
         a.id === author.id
-          ? { ...a, following: res.following, followersCount: res.followersCount }
+          ? {
+              ...a,
+              following: !prevFollowing,
+              followersCount: Math.max(0, (a.followersCount || 0) + (prevFollowing ? -1 : 1)),
+            }
           : a
       )
     );
+    try {
+      const res = await api.toggleFollow(author.id);
+      setAuthors((prev) =>
+        prev.map((a) =>
+          a.id === author.id
+            ? { ...a, following: res.following, followersCount: res.followersCount }
+            : a
+        )
+      );
+    } catch {
+      setAuthors((prev) =>
+        prev.map((a) => (a.id === author.id ? { ...a, following: prevFollowing } : a))
+      );
+    }
   }
 
   return (
@@ -124,23 +151,32 @@ export function AuthorsPage() {
 
 export function AuthorProfilePage() {
   const { handle } = useParams<{ handle: string }>();
-  const { user, openAuthModal } = useAuth();
+  const { user, loading: authLoading, openAuthModal } = useAuth();
   const [author, setAuthor] = useState<AuthorSummary | null>(null);
   const [works, setWorks] = useState<Work[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!handle) return;
+    if (!handle || authLoading) return;
+    let cancelled = false;
     setLoading(true);
     api
       .getAuthor(handle)
       .then((res) => {
+        if (cancelled) return;
         setAuthor(res.author);
         setWorks(res.works);
       })
-      .catch(() => setAuthor(null))
-      .finally(() => setLoading(false));
-  }, [handle, user?.id]);
+      .catch(() => {
+        if (!cancelled) setAuthor(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [handle, authLoading, user?.id]);
 
   async function toggleFollow() {
     if (!author) return;
@@ -148,10 +184,24 @@ export function AuthorProfilePage() {
       openAuthModal("login");
       return;
     }
-    const res = await api.toggleFollow(author.id);
+    const prevFollowing = Boolean(author.following);
     setAuthor((prev) =>
-      prev ? { ...prev, following: res.following, followersCount: res.followersCount } : prev
+      prev
+        ? {
+            ...prev,
+            following: !prevFollowing,
+            followersCount: Math.max(0, (prev.followersCount || 0) + (prevFollowing ? -1 : 1)),
+          }
+        : prev
     );
+    try {
+      const res = await api.toggleFollow(author.id);
+      setAuthor((prev) =>
+        prev ? { ...prev, following: res.following, followersCount: res.followersCount } : prev
+      );
+    } catch {
+      setAuthor((prev) => (prev ? { ...prev, following: prevFollowing } : prev));
+    }
   }
 
   if (loading) {
