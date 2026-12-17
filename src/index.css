@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-linen: #faf7f2;
+    --bg-paper: #ffffff;
+    --bg-parchment: #f3ede4;
+    --border-hairline: #e7dfd3;
+    --ink-espresso: #231b15;
+    --ink-umber: #5e5046;
+    --ink-taupe: #8c7d70;
+    --accent-sienna: #8b5a3c;
+    --accent-sienna-hover: #70452c;
+    --accent-sienna-tint: #f1e5da;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-linen);
+    color: var(--ink-espresso);
+  }
+}
+
+.font-display {
+  font-family: "Cormorant Garamond", Georgia, serif;
+}
+
+.font-literary {
+  font-family: "Newsreader", Georgia, serif;
+}
+
+.font-script {
+  font-family: "Caveat", cursive;
+}
+
+.drop-cap::first-letter {
+  font-family: "Cormorant Garamond", Georgia, serif;
+  float: left;
+  font-size: 3.65rem;
+  line-height: 0.85;
+  padding-top: 0.1rem;
+  padding-right: 0.55rem;
+  font-weight: 500;
+  color: #8b5a3c;
+}
+
+/* Subtle paper hairline divider */
+.salon-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #e7dfd3 18%, #e7dfd3 82%, transparent);
+}

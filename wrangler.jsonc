@@ -1,0 +1,27 @@
+{
+  "name": "arthive",
+  "main": "./worker/worker.js",
+  "compatibility_date": "2026-12-17",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "arthive-db",
+      "database_id": "122a126e-265b-4f40-95f9-7b795eb41a03"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  }
+}
